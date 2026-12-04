@@ -15,7 +15,7 @@ from mistralai.workflows.plugins.mistralai import (
 )
 from pydantic import BaseModel, Field
 
-MODEL = "mistral-large-latest"
+MODEL = "mistral-medium-latest"
 
 PLANNER_SYSTEM_PROMPT = """You are a principal software engineer planning an implementation.
 
