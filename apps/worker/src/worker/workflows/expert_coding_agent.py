@@ -17,6 +17,9 @@ from pydantic import BaseModel, Field
 
 MODEL = "mistral-medium-latest"
 
+MAX_PARSE_ATTEMPTS = 5
+RETRY_BACKOFF_SECONDS = 20.0
+
 PLANNER_SYSTEM_PROMPT = """You are a principal software engineer planning an implementation.
 
 Produce a precise, minimal plan for the task:
@@ -154,20 +157,31 @@ def _revision_user_prompt(
     )
 
 
+async def _parse_model(model_class: type, request: ChatCompletionRequest):
+    """Call the model, riding out rate limits with workflow-level backoff."""
+    for attempt in range(1, MAX_PARSE_ATTEMPTS + 1):
+        try:
+            return await chat_parse_to_model(model_class, request)
+        except workflows.ActivityError:
+            if attempt == MAX_PARSE_ATTEMPTS:
+                raise
+            await workflows.workflow.sleep(RETRY_BACKOFF_SECONDS * attempt)
+
+
 @workflows.workflow.define(name="expert_coding_agent")
 class ExpertCodingAgent:
     """Plan, implement, and iteratively review code for a coding task."""
 
     @workflows.workflow.entrypoint
     async def run(self, data: ExpertCodingAgentInput) -> ExpertCodingAgentOutput:
-        plan = await chat_parse_to_model(
+        plan = await _parse_model(
             ImplementationPlan,
             _request(
                 PLANNER_SYSTEM_PROMPT, _planner_user_prompt(data), temperature=0.2
             ),
         )
 
-        solution = await chat_parse_to_model(
+        solution = await _parse_model(
             CodeSolution,
             _request(
                 IMPLEMENTER_SYSTEM_PROMPT,
@@ -178,7 +192,7 @@ class ExpertCodingAgent:
 
         open_issues: list[ReviewIssue] = []
         for review_round in range(1, data.max_review_rounds + 1):
-            review = await chat_parse_to_model(
+            review = await _parse_model(
                 CodeReview,
                 _request(
                     REVIEWER_SYSTEM_PROMPT,
@@ -196,7 +210,7 @@ class ExpertCodingAgent:
             open_issues = review.issues
             if review_round == data.max_review_rounds:
                 break
-            solution = await chat_parse_to_model(
+            solution = await _parse_model(
                 CodeSolution,
                 _request(
                     IMPLEMENTER_SYSTEM_PROMPT,
